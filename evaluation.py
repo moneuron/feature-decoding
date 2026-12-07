@@ -65,7 +65,7 @@ def _chunked_pattern_correlation(x, y, mean, std, chunk_size=_METRIC_FEATURE_CHU
         with np.errstate(divide='ignore', invalid='ignore'):
             xc = (x[:, start:stop] - mean[:, start:stop]) / std[:, start:stop]
             yc = (y[:, start:stop] - mean[:, start:stop]) / std[:, start:stop]
-        valid = ~np.isnan(xc).any(axis=0) & ~np.isnan(yc).any(axis=0)
+        valid = np.isfinite(xc).all(axis=0) & np.isfinite(yc).all(axis=0)
         n_valid_feature += np.count_nonzero(valid)
         if valid.any():
             sum_x += np.sum(xc[:, valid], axis=1, dtype=np.float64)
@@ -83,7 +83,7 @@ def _chunked_pattern_correlation(x, y, mean, std, chunk_size=_METRIC_FEATURE_CHU
         with np.errstate(divide='ignore', invalid='ignore'):
             xc = (x[:, start:stop] - mean[:, start:stop]) / std[:, start:stop]
             yc = (y[:, start:stop] - mean[:, start:stop]) / std[:, start:stop]
-        valid = ~np.isnan(xc).any(axis=0) & ~np.isnan(yc).any(axis=0)
+        valid = np.isfinite(xc).all(axis=0) & np.isfinite(yc).all(axis=0)
         if not valid.any():
             continue
         xc = xc[:, valid].astype(np.float64) - mean_x
@@ -271,6 +271,8 @@ def featdec_eval(
                 if average_sample and len(subjects) == 1 and len(rois) == 1:
                     true_y = true_y[y_index]  # drops the unsorted copy immediately
                     true_y_sorted = true_y
+                else:
+                    true_y_sorted = true_y[y_index]
             else:
                 true_y_sorted = true_y
 
