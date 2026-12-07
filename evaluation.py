@@ -289,7 +289,6 @@ def featdec_eval(
 
             # Profile correlation
             if not results_db.exists(layer=layer, subject=subject, roi=roi, metric='profile_correlation'):
-                results_db.set(layer=layer, subject=subject, roi=roi, metric='profile_correlation', value=np.array([]))
                 r_prof = _chunked_profile_correlation(pred_y, true_y_sorted)
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='profile_correlation', value=r_prof)
                 print('Mean profile correlation:     {}'.format(np.nanmean(r_prof)))
@@ -297,7 +296,6 @@ def featdec_eval(
 
             # Pattern correlation
             if not results_db.exists(layer=layer, subject=subject, roi=roi, metric='pattern_correlation'):
-                results_db.set(layer=layer, subject=subject, roi=roi, metric='pattern_correlation', value=np.array([]))
                 r_patt = _chunked_pattern_correlation(pred_y, true_y_sorted, mean=train_y_mean, std=train_y_std)
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='pattern_correlation', value=r_patt)
                 print('Mean pattern correlation:     {}'.format(np.nanmean(r_patt)))
@@ -305,7 +303,6 @@ def featdec_eval(
 
             # Pair-wise identification accuracy
             if not results_db.exists(layer=layer, subject=subject, roi=roi, metric='identification_accuracy'):
-                results_db.set(layer=layer, subject=subject, roi=roi, metric='identification_accuracy', value=np.array([]))
                 if average_sample:
                     ident = _chunked_pairwise_identification(pred_y, true_y_sorted)
                 else:
