@@ -1,6 +1,7 @@
 '''Feature decoding evaluation.'''
 
 
+import ctypes
 import gc
 from itertools import product
 import os
@@ -12,6 +13,15 @@ from bdpy.pipeline.config import init_hydra_cfg
 import hdf5storage
 import numpy as np
 import pandas as pd
+
+
+try:
+    _malloc_trim = ctypes.CDLL('libc.so.6').malloc_trim
+except (OSError, AttributeError):
+    _malloc_trim = None
+else:
+    _malloc_trim.argtypes = [ctypes.c_size_t]
+    _malloc_trim.restype = ctypes.c_int
 
 
 # Main #######################################################################
@@ -175,6 +185,8 @@ def featdec_eval(
         # Free layer array BEFORE loading the next layer
         del true_y
         gc.collect()
+        if _malloc_trim is not None:
+            _malloc_trim(0)
 
     print('All done')
 
