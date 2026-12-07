@@ -8,11 +8,13 @@ import os
 import re
 
 from bdpy.dataform import Features, DecodedFeatures, SQLite3KeyValueStore
-from bdpy.evals.metrics import profile_correlation, pattern_correlation, pairwise_identification
 from bdpy.pipeline.config import init_hydra_cfg
 import hdf5storage
 import numpy as np
 import pandas as pd
+
+
+_METRIC_FEATURE_CHUNK_SIZE = 50_000
 
 
 try:
@@ -22,6 +24,140 @@ except (OSError, AttributeError):
 else:
     _malloc_trim.argtypes = [ctypes.c_size_t]
     _malloc_trim.restype = ctypes.c_int
+
+
+def _chunked_profile_correlation(x, y, chunk_size=_METRIC_FEATURE_CHUNK_SIZE):
+    """Compute profile correlation without full-size float64 copies."""
+    n_sample = x.shape[0]
+    feature_shape = x.shape[1:]
+    x = x.reshape(n_sample, -1)
+    y = y.reshape(n_sample, -1)
+    result = np.empty(x.shape[1], dtype=np.float32)
+
+    for start in range(0, x.shape[1], chunk_size):
+        stop = start + chunk_size
+        xc = x[:, start:stop].astype(np.float64)
+        yc = y[:, start:stop].astype(np.float64)
+        xc -= xc.mean(axis=0, keepdims=True)
+        yc -= yc.mean(axis=0, keepdims=True)
+        denominator = np.linalg.norm(xc, axis=0) * np.linalg.norm(yc, axis=0)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            result[start:stop] = np.sum(xc * yc, axis=0) / denominator
+
+    return result.reshape((1,) + feature_shape)
+
+
+def _chunked_pattern_correlation(x, y, mean, std, chunk_size=_METRIC_FEATURE_CHUNK_SIZE):
+    """Compute pattern correlation while retaining only feature chunks."""
+    n_sample = x.shape[0]
+    x = x.reshape(n_sample, -1)
+    y = y.reshape(n_sample, -1)
+    mean = mean.reshape(1, -1)
+    std = std.reshape(1, -1)
+    n_feature = x.shape[1]
+
+    sum_x = np.zeros(n_sample, dtype=np.float64)
+    sum_y = np.zeros(n_sample, dtype=np.float64)
+    n_valid_feature = 0
+
+    for start in range(0, n_feature, chunk_size):
+        stop = start + chunk_size
+        with np.errstate(divide='ignore', invalid='ignore'):
+            xc = (x[:, start:stop] - mean[:, start:stop]) / std[:, start:stop]
+            yc = (y[:, start:stop] - mean[:, start:stop]) / std[:, start:stop]
+        valid = ~np.isnan(xc).any(axis=0) & ~np.isnan(yc).any(axis=0)
+        n_valid_feature += np.count_nonzero(valid)
+        if valid.any():
+            sum_x += np.sum(xc[:, valid], axis=1, dtype=np.float64)
+            sum_y += np.sum(yc[:, valid], axis=1, dtype=np.float64)
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        mean_x = (sum_x / n_valid_feature)[:, None]
+        mean_y = (sum_y / n_valid_feature)[:, None]
+
+    numerator = np.zeros(n_sample, dtype=np.float64)
+    variance_x = np.zeros(n_sample, dtype=np.float64)
+    variance_y = np.zeros(n_sample, dtype=np.float64)
+    for start in range(0, n_feature, chunk_size):
+        stop = start + chunk_size
+        with np.errstate(divide='ignore', invalid='ignore'):
+            xc = (x[:, start:stop] - mean[:, start:stop]) / std[:, start:stop]
+            yc = (y[:, start:stop] - mean[:, start:stop]) / std[:, start:stop]
+        valid = ~np.isnan(xc).any(axis=0) & ~np.isnan(yc).any(axis=0)
+        if not valid.any():
+            continue
+        xc = xc[:, valid].astype(np.float64) - mean_x
+        yc = yc[:, valid].astype(np.float64) - mean_y
+        numerator += np.sum(xc * yc, axis=1)
+        variance_x += np.sum(xc * xc, axis=1)
+        variance_y += np.sum(yc * yc, axis=1)
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return (numerator / np.sqrt(variance_x * variance_y)).astype(np.float32)
+
+
+def _chunked_pairwise_identification(
+        pred, true, chunk_size=_METRIC_FEATURE_CHUNK_SIZE,
+        pred_labels=None, true_labels=None):
+    """Compute pairwise correlation identification using feature chunks."""
+    n_pred = pred.shape[0]
+    pred = pred.reshape(n_pred, -1)
+    true = true.reshape(true.shape[0], -1)
+    n_feature = pred.shape[1]
+
+    sum_pred = np.zeros(n_pred, dtype=np.float64)
+    sum_true = np.zeros(true.shape[0], dtype=np.float64)
+    n_valid_feature = 0
+
+    for start in range(0, n_feature, chunk_size):
+        stop = start + chunk_size
+        pred_chunk = pred[:, start:stop]
+        true_chunk = true[:, start:stop]
+        valid = ~np.isnan(pred_chunk).any(axis=0) & ~np.isnan(true_chunk).any(axis=0)
+        n_valid_feature += np.count_nonzero(valid)
+        if valid.any():
+            sum_pred += np.sum(pred_chunk[:, valid], axis=1, dtype=np.float64)
+            sum_true += np.sum(true_chunk[:, valid], axis=1, dtype=np.float64)
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        mean_pred = (sum_pred / n_valid_feature)[:, None]
+        mean_true = (sum_true / n_valid_feature)[:, None]
+
+    dot = np.zeros((n_pred, true.shape[0]), dtype=np.float64)
+    norm_pred = np.zeros(n_pred, dtype=np.float64)
+    norm_true = np.zeros(true.shape[0], dtype=np.float64)
+    for start in range(0, n_feature, chunk_size):
+        stop = start + chunk_size
+        pred_chunk = pred[:, start:stop]
+        true_chunk = true[:, start:stop]
+        valid = ~np.isnan(pred_chunk).any(axis=0) & ~np.isnan(true_chunk).any(axis=0)
+        if not valid.any():
+            continue
+        pred_chunk = pred_chunk[:, valid].astype(np.float64) - mean_pred
+        true_chunk = true_chunk[:, valid].astype(np.float64) - mean_true
+        dot += pred_chunk @ true_chunk.T
+        norm_pred += np.sum(pred_chunk * pred_chunk, axis=1)
+        norm_true += np.sum(true_chunk * true_chunk, axis=1)
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        correlations = dot / np.outer(np.sqrt(norm_pred), np.sqrt(norm_true))
+
+    if pred_labels is None:
+        matched_indices = np.arange(n_pred)
+    else:
+        matched_indices = [
+            np.where(np.asarray(true_labels) == label)[0][0]
+            for label in pred_labels
+        ]
+
+    accuracy = np.empty(n_pred, dtype=np.float32)
+    for index, matched_index in enumerate(matched_indices):
+        differences = correlations[index] - correlations[index, matched_index]
+        differences = differences[~np.isnan(differences)]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            accuracy[index] = np.sum(differences < 0) / (len(differences) - 1)
+
+    return accuracy
 
 
 # Main #######################################################################
@@ -154,7 +290,7 @@ def featdec_eval(
             # Profile correlation
             if not results_db.exists(layer=layer, subject=subject, roi=roi, metric='profile_correlation'):
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='profile_correlation', value=np.array([]))
-                r_prof = profile_correlation(pred_y, true_y_sorted)
+                r_prof = _chunked_profile_correlation(pred_y, true_y_sorted)
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='profile_correlation', value=r_prof)
                 print('Mean profile correlation:     {}'.format(np.nanmean(r_prof)))
                 del r_prof
@@ -162,7 +298,7 @@ def featdec_eval(
             # Pattern correlation
             if not results_db.exists(layer=layer, subject=subject, roi=roi, metric='pattern_correlation'):
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='pattern_correlation', value=np.array([]))
-                r_patt = pattern_correlation(pred_y, true_y_sorted, mean=train_y_mean, std=train_y_std)
+                r_patt = _chunked_pattern_correlation(pred_y, true_y_sorted, mean=train_y_mean, std=train_y_std)
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='pattern_correlation', value=r_patt)
                 print('Mean pattern correlation:     {}'.format(np.nanmean(r_patt)))
                 del r_patt
@@ -171,9 +307,11 @@ def featdec_eval(
             if not results_db.exists(layer=layer, subject=subject, roi=roi, metric='identification_accuracy'):
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='identification_accuracy', value=np.array([]))
                 if average_sample:
-                    ident = pairwise_identification(pred_y, true_y_sorted)
+                    ident = _chunked_pairwise_identification(pred_y, true_y_sorted)
                 else:
-                    ident = pairwise_identification(pred_y, true_y, single_trial=True, pred_labels=pred_labels, true_labels=true_labels)
+                    ident = _chunked_pairwise_identification(
+                        pred_y, true_y, pred_labels=pred_labels, true_labels=true_labels
+                    )
                 results_db.set(layer=layer, subject=subject, roi=roi, metric='identification_accuracy', value=ident)
                 print('Mean identification accuracy: {}'.format(np.nanmean(ident)))
                 del ident
