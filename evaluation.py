@@ -122,7 +122,9 @@ def featdec_eval(
 
             if not np.array_equal(pred_labels, true_labels):
                 y_index = [np.where(np.array(true_labels) == x)[0][0] for x in pred_labels]
-                true_y_sorted = true_y[y_index]
+                if average_sample and len(subjects) == 1 and len(rois) == 1:
+                    true_y = true_y[y_index]  # drops the unsorted copy immediately
+                    true_y_sorted = true_y
             else:
                 true_y_sorted = true_y
 
